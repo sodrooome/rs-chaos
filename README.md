@@ -2,7 +2,6 @@
 
 **Async Fault-Injection Testing for reqwest Clients**
 
----
 
 A small Rust crate for injecting controlled failures (latency, timeouts,
 dropped connections, malformed responses, bad status codes) into async
@@ -35,11 +34,12 @@ dependency doesn't cooperate.
 | JSON parsing doesn't throw an unhandled error in prod             | `Fault::Malformed`                                                  |
 | Client backs off instead of retry-storming a dead service         | `Fault::StatusOverride` (e.g. 503)                                  |
 
-**What it is not:** it injects faults on the _client_ side, so it tests how
-_consumers_ of a service react to failure. It does not tell you whether a
-migrated service is _correct_ (use response diffing / shadow traffic),
-how it performs under load (e.g. `goose`, k6, Locust), or how it fails
-server-side (Toxiproxy, Chaos Mesh).
+> [!IMPORTANT]
+> **What it is not.** It injects faults on the _client_ side, so it only
+> tests how _consumers_ of a service react to failure. It won't tell you
+> whether a migrated service is _correct_ (use response diffing / shadow
+> traffic), how it performs under load (e.g. `goose`, k6, Locust), or how
+> it fails server-side (Toxiproxy, Chaos Mesh).
 
 ## How it works
 
@@ -238,11 +238,12 @@ API with `allow_real(true)`, to show the three-layer guard actually
 forwarding a request end to end. It needs the `default-tls` feature on
 `reqwest` (already enabled for dev builds) and a network connection.
 
-**Caveat:** jsonplaceholder is a free third-party service with no uptime
-or rate-limit guarantee. The example is a smoke check, not a correctness
-test: if it fails, check your network before assuming a library bug, and
-don't wire it into CI as a required step. `cargo test` is what should
-stay deterministic.
+> [!WARNING]
+> jsonplaceholder is a free third-party service with no uptime or
+> rate-limit guarantee. The example is a smoke check, not a correctness
+> test: if it fails, check your network before assuming a library bug,
+> and don't wire it into CI as a required step. `cargo test` is what
+> should stay deterministic.
 
 ## Before pointing it at a real service
 
