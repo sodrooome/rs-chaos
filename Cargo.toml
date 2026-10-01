@@ -1,0 +1,30 @@
+[package]
+name = "rs-chaos"
+version = "0.1.0"
+edition = "2021"
+description = "Async fault-injection testing middleware for reqwest clients"
+license = "BSD-3-Clause"
+rust-version = "1.75"
+keywords = ["chaos-engineering", "fault-injection", "reqwest", "testing", "resilience"]
+categories = ["development-tools::testing", "web-programming::http-client"]
+
+[dependencies]
+reqwest = { version = "0.11.24", default-features = false, features = ["json"] }
+tokio = { version = "1.35.1", features = ["full"] }
+regex = "1.10.3"
+rand = "0.8.5"
+serde = { version = "1.0.196", features = ["derive"] }
+serde_json = "1.0.113"
+http = "0.2.11"
+thiserror = "1.0.56"
+log = "0.4.20"
+
+[dev-dependencies]
+# The lib depends on reqwest with no TLS backend, so consumers can pick
+# their own. The example hits a real https:// endpoint, so pull in a TLS
+# backend here; feature unification applies it to the one reqwest build
+# shared by the lib, tests and examples.
+reqwest = { version = "0.11.24", default-features = false, features = ["json", "default-tls"] }
+hyper = { version = "0.14.28", features = ["full"] }
+tokio-test = "0.4.3"
+env_logger = "0.10.2"
