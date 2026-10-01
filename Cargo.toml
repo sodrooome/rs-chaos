@@ -5,6 +5,7 @@ edition = "2021"
 description = "Async fault-injection testing middleware for reqwest clients"
 license = "BSD-3-Clause"
 rust-version = "1.75"
+repository = "https://github.com/sodrooome/rs-chaos"
 keywords = ["chaos-engineering", "fault-injection", "reqwest", "testing", "resilience"]
 categories = ["development-tools::testing", "web-programming::http-client"]
 
