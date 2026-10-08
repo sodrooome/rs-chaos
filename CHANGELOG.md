@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `.github/workflows/ci.yml`: CI running `cargo test`, `cargo fmt --check`
   and `cargo clippy -- -D warnings` on `stable` and the crate's MSRV
-  (1.75).
+  (1.88).
 - `make publish-dry-run` / `make publish` targets wrapping `cargo publish
   --dry-run` / `cargo publish`.
 - Regression tests pinning the `Content-Type` fix above:
@@ -31,9 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `put_json_sets_json_content_type_on_passthrough`,
   `raw_post_sets_no_content_type`.
 - `.rustfmt.toml` for consistent formatting.
+- `Cargo.lock` is now committed, and CI runs with `--locked`, so builds
+  are reproducible instead of re-resolving to the newest compatible
+  dependency versions on every run.
 
 ### Changed
 
+- **MSRV raised from 1.75 to 1.88.** 1.75 (Dec 2023) could no longer
+  build a from-scratch dependency resolution: several transitive
+  dependencies (`encoding_rs`, the `idna`/ICU4X chain, others) have since
+  moved their own minimum supported Rust version past it, some requiring
+  the 2024 edition (stabilized in Rust 1.85). 1.88 is the oldest version
+  that builds the current dependency graph cleanly; verified directly
+  against `cargo +1.88.0 build/test --all-targets --locked`, not inferred.
 - README's real-traffic guard diagram replaced with a hand-drawn
   illustration (`assets/real-traffic-guard.png`).
 

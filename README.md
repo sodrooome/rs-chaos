@@ -215,7 +215,7 @@ Other known limits:
 
 ## Testing
 
-Tested with Rust 1.75, `reqwest` 0.11.24, `tokio` 1.35. `cargo test` (or
+Tested with Rust 1.88, `reqwest` 0.11.24, `tokio` 1.35. `cargo test` (or
 `make test`) runs the full suite: 17 integration tests plus a doc test,
 all hermetic and offline. They run against a local
 `hyper` server that records every request reaching it, covering
