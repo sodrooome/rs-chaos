@@ -1,7 +1,8 @@
 # rs-chaos
 
-**Async Fault-Injection Testing for reqwest Clients**
+**Async fault-injection testing for reqwest clients**
 
+![Crates.io License](https://img.shields.io/crates/l/rs-chaos) ![Crates.io Version](https://img.shields.io/crates/v/rs-chaos)
 
 A small Rust crate for injecting controlled failures (latency, timeouts,
 dropped connections, malformed responses, bad status codes) into async
@@ -9,7 +10,7 @@ HTTP clients, so you can test how your code **behaves under failure**,
 not just whether it works on the happy path.
 
 It wraps `reqwest::Client` as a facade rather than a subclass (see
-[Compatibility](#compatibility) for why).
+[compatibility](#compatibility) for why).
 
 ## Why this exists
 
@@ -26,19 +27,19 @@ dependency doesn't cooperate.
 
 ## When to use it
 
-| Situation                                                         | Fault to inject                                                     |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Circuit breaker opens after repeated failures, and recovers after | `Fault::ConnectionDrop`                                             |
-| Client times out cleanly instead of hanging                       | `Fault::Latency` (past the client's timeout)                        |
-| One failing downstream service doesn't cascade to unrelated calls | `Fault::ConnectionDrop` / `Fault::Timeout`, scoped by `url_pattern` |
-| JSON parsing doesn't throw an unhandled error in prod             | `Fault::Malformed`                                                  |
-| Client backs off instead of retry-storming a dead service         | `Fault::StatusOverride` (e.g. 503)                                  |
+| Situation                                                         | Fault to inject                            |
+| ----------------------------------------------------------------- | ------------------------------------------ |
+| Circuit breaker opens after repeated failures, and recovers after | `Fault::ConnectionDrop`                    |
+| Client times out cleanly instead of hanging                       | `Fault::Latency`                           |
+| One failing downstream service doesn't cascade to unrelated calls | `Fault::ConnectionDrop` / `Fault::Timeout` |
+| JSON parsing doesn't throw an unhandled error in prod             | `Fault::Malformed`                         |
+| Client backs off instead of retry-storming a dead service         | `Fault::StatusOverride`                    |
 
 > [!IMPORTANT]
 > **What it is not.** It injects faults on the _client_ side, so it only
 > tests how _consumers_ of a service react to failure. It won't tell you
 > whether a migrated service is _correct_ (use response diffing / shadow
-> traffic), how it performs under load (e.g. `goose`, k6, Locust), or how
+> traffic), how it performs under load (you may use tools such as `goose`, k6, Locust), or how
 > it fails server-side (Toxiproxy, Chaos Mesh).
 
 ## How it works
@@ -52,20 +53,13 @@ rule pass through to the wrapped client unchanged.
 
 **Default to mocked.** Reach for real traffic only when you need to
 observe true end-to-end behavior (e.g. "does the whole pipeline handle
-3s of latency"), and even then point at **staging**, never production or
+3s of latency?"), and even then point at **staging**, never production or
 a third party's live API.
 
 A chaos rule can only reach the real backend if **three independent
 layers all agree**:
 
-```mermaid
-flowchart LR
-    R["Rule: .is_mock(false)"] --> G{"all three"}
-    S["Session: .allow_real(true)"] --> G
-    M["Method in real_methods\n(default GET/HEAD/OPTIONS)"] --> G
-    G -- "yes" --> Real["forwards to real endpoint"]
-    G -- "any missing" --> Mock["mocked response\n+ WARN log line\n+ MockFallback event"]
-```
+![Three-layer real-traffic guard](assets/real-traffic-guard.png)
 
 | rule `is_mock`   | session `allow_real` | method                        | Result                                       |
 | ---------------- | -------------------- | ----------------------------- | -------------------------------------------- |
@@ -222,7 +216,7 @@ Other known limits:
 ## Testing
 
 Tested with Rust 1.75, `reqwest` 0.11.24, `tokio` 1.35. `cargo test` (or
-`make test`) runs the full suite: 14 integration tests plus a doc test,
+`make test`) runs the full suite: 17 integration tests plus a doc test,
 all hermetic and offline. They run against a local
 `hyper` server that records every request reaching it, covering
 passthrough, every fault type, the real-traffic guard (including the
@@ -232,7 +226,7 @@ method-widening case), seeding, and the event log. `make lint` and
 ### Live smoke check against jsonplaceholder
 
 `examples/demo.rs` (`cargo run --example demo` or `make example`) runs
-the same fault patterns as [Quick start](#quick-start), then makes a real
+the same fault patterns as [quick start](#quick-start), then makes a real
 HTTPS call to the public [jsonplaceholder.typicode.com](https://jsonplaceholder.typicode.com)
 API with `allow_real(true)`, to show the three-layer guard actually
 forwarding a request end to end. It needs the `default-tls` feature on
@@ -245,6 +239,31 @@ forwarding a request end to end. It needs the `default-tls` feature on
 > and don't wire it into CI as a required step. `cargo test` is what
 > should stay deterministic.
 
+### Live smoke check against actual authentication service
+
+`tests/live_auth_login_test.rs` is another `#[ignore]` live check (same
+invocation pattern as above, pointed at your own login endpoint via env
+vars, see the file's doc comment) with two scenarios:
+
+- a `Fault::Timeout` rule that must raise without touching the network
+- and a plain passthrough call that must genuinely reach the real endpoint.
+
+Writing that passthrough case is what surfaced a real bug: it kept
+getting `401`/`500` from the real server, even though every hermetic test
+against the local `hyper` server in `tests/support/mod.rs` passed.
+The local test server doesn't care about headers, so nothing in the hermetic
+suite could catch it; only a real server enforcing
+`Content-Type: application/json` exposed the gap between "forwards to the
+real endpoint" and "forwards _exactly_ what a bare `reqwest::Client`
+would send."
+
+**The broader lesson**
+
+a mocked rule set only proves your own matching/injection logic is
+correct, occasionally pointing the _passthrough_ path at a real
+(ideally staging) service is what proves "unchanged" actually means
+unchanged on the wire.
+
 ## Before pointing it at a real service
 
 Treat real-traffic mode as opt-in and environment-scoped. Use a staging
@@ -254,5 +273,5 @@ _unmatched_ requests always pass through to the wrapped client: a
 to production for anything no rule matches.
 
 ## License
- 
+
 BSD-3
