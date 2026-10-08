@@ -357,7 +357,7 @@ impl ChaosSession {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e.rule.is_some() && rule.map_or(true, |n| e.rule.as_deref() == Some(n)))
+            .filter(|e| e.rule.is_some() && rule.is_none_or(|n| e.rule.as_deref() == Some(n)))
             .cloned()
             .collect()
     }
