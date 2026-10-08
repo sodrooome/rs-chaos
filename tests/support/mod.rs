@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 pub struct TestServer {
     pub addr: SocketAddr,
     pub hits: Arc<Mutex<Vec<(String, String)>>>,
+    pub content_types: Arc<Mutex<Vec<Option<String>>>>,
     shutdown: Option<oneshot::Sender<()>>,
 }
 
@@ -20,16 +21,26 @@ impl TestServer {
     pub async fn start() -> Self {
         let hits: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let hits_for_service = hits.clone();
+        let content_types: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let content_types_for_service = content_types.clone();
 
         let make_svc = make_service_fn(move |_conn| {
             let hits = hits_for_service.clone();
+            let content_types = content_types_for_service.clone();
             async move {
                 Ok::<_, Infallible>(service_fn(move |req: Request<Body>| {
                     let hits = hits.clone();
+                    let content_types = content_types.clone();
                     async move {
                         hits.lock()
                             .unwrap()
                             .push((req.method().to_string(), req.uri().path().to_string()));
+                        content_types.lock().unwrap().push(
+                            req.headers()
+                                .get(hyper::header::CONTENT_TYPE)
+                                .and_then(|v| v.to_str().ok())
+                                .map(|s| s.to_string()),
+                        );
                         Ok::<_, Infallible>(Response::new(Body::from(r#"{"ok":true}"#)))
                     }
                 }))
@@ -49,6 +60,7 @@ impl TestServer {
         Self {
             addr: actual_addr,
             hits,
+            content_types,
             shutdown: Some(tx),
         }
     }
@@ -59,6 +71,11 @@ impl TestServer {
 
     pub fn hits(&self) -> Vec<(String, String)> {
         self.hits.lock().unwrap().clone()
+    }
+
+    /// The `Content-Type` header (if any) of every request received, in order.
+    pub fn content_types(&self) -> Vec<Option<String>> {
+        self.content_types.lock().unwrap().clone()
     }
 }
 

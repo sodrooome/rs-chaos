@@ -24,6 +24,57 @@ async fn passthrough_when_no_rule() {
     assert!(chaos.fired(None).is_empty());
 }
 
+// Regression: post_json/put_json used to send real requests with no
+// Content-Type header at all (serde_json::to_vec + req.body(bytes), unlike
+// reqwest::RequestBuilder::json which sets it), so a passthrough or
+// forwarded JSON request didn't match what a bare reqwest::Client sends.
+#[tokio::test]
+async fn post_json_sets_json_content_type_on_passthrough() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .post_json(&server.url("/x"), &serde_json::json!({"a": 1}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.content_types(),
+        vec![Some("application/json".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn put_json_sets_json_content_type_on_passthrough() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .put_json(&server.url("/x"), &serde_json::json!({"a": 1}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.content_types(),
+        vec![Some("application/json".to_string())]
+    );
+}
+
+// Raw-byte post/put carry a body of unknown kind, so they must NOT get an
+// assumed Content-Type the way the *_json methods do.
+#[tokio::test]
+async fn raw_post_sets_no_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .post(&server.url("/x"), b"raw bytes".to_vec())
+        .await
+        .unwrap();
+
+    assert_eq!(server.content_types(), vec![None]);
+}
+
 #[tokio::test]
 async fn fake_response_carries_chaos_header_and_error_for_status() {
     let server = TestServer::start().await;
