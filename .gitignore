@@ -2,3 +2,8 @@
 Cargo.lock
 *.swp
 .DS_Store
+
+# hide the .env files which contain sensitive information
+# about the environment variables when run against live integration
+# test that is specifically targeted towards my workplace services
+.env
