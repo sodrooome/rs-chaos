@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-01
+
+### Fixed
+
+- `post_json`/`put_json` now set `Content-Type: application/json` on the
+  real outgoing request (passthrough, or forwarded via a `Latency` rule
+  with `is_mock(false)`), matching what `reqwest::RequestBuilder::json`
+  sends. Previously the body was serialized with `serde_json::to_vec` and
+  attached with no content type at all, so a passthrough JSON request
+  wasn't actually indistinguishable from a bare `reqwest::Client` call —
+  real servers reject or mishandle a JSON body sent without it.
+
+### Added
+
+- `.github/workflows/ci.yml`: CI running `cargo test`, `cargo fmt --check`
+  and `cargo clippy -- -D warnings` on `stable` and the crate's MSRV
+  (1.75).
+- `make publish-dry-run` / `make publish` targets wrapping `cargo publish
+  --dry-run` / `cargo publish`.
+- Regression tests pinning the `Content-Type` fix above:
+  `post_json_sets_json_content_type_on_passthrough`,
+  `put_json_sets_json_content_type_on_passthrough`,
+  `raw_post_sets_no_content_type`.
+- `.rustfmt.toml` for consistent formatting.
+
+### Changed
+
+- README's real-traffic guard diagram replaced with a hand-drawn
+  illustration (`assets/real-traffic-guard.png`).
+
 ## [0.1.0] - 2026-10-01
 
 ### Added
