@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use regex::Regex;
+use reqwest::header::CONTENT_TYPE;
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 
@@ -356,7 +357,7 @@ impl ChaosSession {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e.rule.is_some() && rule.map_or(true, |n| e.rule.as_deref() == Some(n)))
+            .filter(|e| e.rule.is_some() && rule.is_none_or(|n| e.rule.as_deref() == Some(n)))
             .cloned()
             .collect()
     }
@@ -392,11 +393,30 @@ impl ChaosSession {
         url: &str,
         body: Option<Vec<u8>>,
     ) -> Result<ChaosResponse, ChaosError> {
+        self.request_with_body_and_content_type(method, url, body, None)
+            .await
+    }
+
+    /// Same as [`Self::request_with_body`], but sets `Content-Type` on the
+    /// real request when one is given. Kept private: `post_json`/`put_json`
+    /// use it to set `application/json` the way `reqwest::RequestBuilder::json`
+    /// would, so a passthrough or forwarded JSON request matches what a bare
+    /// `reqwest::Client` sends. `request_with_body`/`post`/`put` take raw
+    /// bytes of unknown kind, so they don't assume a content type.
+    async fn request_with_body_and_content_type(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&'static str>,
+    ) -> Result<ChaosResponse, ChaosError> {
         let rule = self.match_rule(&method, url);
 
         let Some(rule) = rule else {
             self.record(&method, url, None, Action::Passthrough, "");
-            return Ok(ChaosResponse::Real(self.send(&method, url, body).await?));
+            return Ok(ChaosResponse::Real(
+                self.send(&method, url, body, content_type).await?,
+            ));
         };
 
         match rule.fault {
@@ -475,7 +495,9 @@ impl ChaosSession {
                 }
 
                 self.record(&method, url, Some(&rule), Action::Forwarded, "");
-                Ok(ChaosResponse::Real(self.send(&method, url, body).await?))
+                Ok(ChaosResponse::Real(
+                    self.send(&method, url, body, content_type).await?,
+                ))
             }
         }
     }
@@ -485,8 +507,12 @@ impl ChaosSession {
         method: &Method,
         url: &str,
         body: Option<Vec<u8>>,
+        content_type: Option<&'static str>,
     ) -> Result<reqwest::Response, reqwest::Error> {
         let mut req = self.inner.request(method.clone(), url);
+        if let Some(ct) = content_type {
+            req = req.header(CONTENT_TYPE, ct);
+        }
         if let Some(b) = body {
             req = req.body(b);
         }
@@ -510,22 +536,37 @@ impl ChaosSession {
         self.request_with_body(Method::POST, url, Some(body)).await
     }
 
-    /// POST with a JSON-serialized body.
+    /// POST with a JSON-serialized body. Sets `Content-Type: application/json`
+    /// on the real request, same as `reqwest::RequestBuilder::json`.
     pub async fn post_json<T: Serialize + ?Sized>(
         &self,
         url: &str,
         json: &T,
     ) -> Result<ChaosResponse, ChaosError> {
         let body = serde_json::to_vec(json)?;
-        self.request_with_body(Method::POST, url, Some(body)).await
+        self.request_with_body_and_content_type(
+            Method::POST,
+            url,
+            Some(body),
+            Some("application/json"),
+        )
+        .await
     }
 
+    /// PUT with a JSON-serialized body. Sets `Content-Type: application/json`
+    /// on the real request, same as `reqwest::RequestBuilder::json`.
     pub async fn put_json<T: Serialize + ?Sized>(
         &self,
         url: &str,
         json: &T,
     ) -> Result<ChaosResponse, ChaosError> {
         let body = serde_json::to_vec(json)?;
-        self.request_with_body(Method::PUT, url, Some(body)).await
+        self.request_with_body_and_content_type(
+            Method::PUT,
+            url,
+            Some(body),
+            Some("application/json"),
+        )
+        .await
     }
 }
