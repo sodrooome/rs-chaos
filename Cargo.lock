@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "rs-chaos"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "env_logger",
  "http-body-util",
