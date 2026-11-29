@@ -7,7 +7,7 @@ help:
 	@echo "  check            - fast type-check, no codegen"
 	@echo "  test             - run unit, integration and doc tests"
 	@echo "  doc              - build and open the docs"
-	@echo "  example          - run the demo example (hits jsonplaceholder.typicode.com)"
+	@echo "  example          - run the demo example (offline, uses a local test server)"
 	@echo "  fmt              - format the code"
 	@echo "  fmt-check        - check formatting without writing changes"
 	@echo "  lint             - run clippy with warnings denied"
