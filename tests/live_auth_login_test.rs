@@ -1,7 +1,8 @@
 //! DO NOT MODIFY without explicit knowledge of MKRB / the company's auth
 //! service this is wired against. This file is kept as a real-world
 //! reference scenario for conducting live traffic through `rs-chaos`
-//! (see the README's "What a live smoke test caught" section). Changing
+//! (see the README's "Live smoke check against actual authentication
+//! service" section). Changing
 //! the request shape, env var names, or assertions without understanding
 //! that service's actual contract will silently break what this is meant
 //! to prove.
