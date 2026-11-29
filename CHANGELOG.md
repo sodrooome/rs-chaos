@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **Upgraded to `reqwest` 0.13** (from 0.11). `ChaosSession::new` now
+  takes a `reqwest` 0.13 `Client`, and `Method`, `StatusCode`,
+  `HeaderMap` and `ChaosError::Request` are the `http` 1.x types that
+  `reqwest` 0.13 re-exports.
+- New `ChaosError::InvalidHeader` variant. Exhaustive `match`es on
+  `ChaosError` need an extra arm.
+
+### Added
+
+- `ChaosSession::request_builder(method, url)`, returning a
+  `ChaosRequestBuilder` with `.header()`, `.headers()`, `.bearer_auth()`,
+  `.body()`, `.json()` and `.send()`. This lets code under test send
+  `Authorization`, API keys and tracing headers. Before this, there was no
+  way to set caller headers at all. Headers only go over the wire when the
+  request actually reaches the backend (passthrough or a forwarded
+  `Latency` fault). An invalid header name/value is returned from
+  `.send()` as `ChaosError::InvalidHeader` without touching the network.
+- `put` and `patch` (raw body) and `patch_json` helpers on
+  `ChaosSession`.
+- Regression tests for the request builder (custom headers, repeated
+  headers, header maps, bearer auth, headers on a forwarded `Latency`
+  fault, invalid headers, `.json()` respecting an explicit
+  `Content-Type`) and for `put`/`patch`/`patch_json` (method, body,
+  content type, method-scoped rules, the real-traffic guard for `PATCH`).
+- README "Real-world scenarios" section: four concrete situations
+  (flaky upstream, rate limiting, malformed upstream JSON, refactor
+  regression), each showing how to reproduce it.
+
+### Changed
+
+- `examples/demo.rs` (`make example`) now runs fully offline against the
+  local test server from `tests/support/mod.rs`, instead of the public
+  `jsonplaceholder.typicode.com` API.
+- `tokio` dependency trimmed from `features = ["full"]` to `["time"]`
+  for the library (the only part it uses is `tokio::time::sleep`).
+  `full` is still used in dev-dependencies.
+- Dropped the unused direct `http` 0.2 dependency.
+- Dev-dependencies: `hyper` 0.14 → 1.x (plus `hyper-util`,
+  `http-body-util`). The test server now records full headers and bodies
+  of every request it receives.
+- README "Testing" section now opens with a "when to use what" guide
+  (hermetic suite, lint/format, live auth check) and drops the
+  jsonplaceholder live smoke check write-up.
+
+### Fixed
+
+- `tests/live_auth_login_test.rs` doc comment pointed to a README section
+  ("What a live smoke test caught") that doesn't exist.
+
 ## [0.2.0] - 2026-10-08
 
 ### Fixed
