@@ -19,11 +19,13 @@ use std::time::{Duration, SystemTime};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use regex::Regex;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 
+mod request;
 mod response;
+pub use request::ChaosRequestBuilder;
 pub use response::{ChaosResponse, FakeResponse};
 
 /// HTTP methods allowed to reach a real backend by default: read-only,
@@ -75,6 +77,9 @@ pub enum ChaosError {
 
     #[error("chaos-injected status {status}")]
     InjectedStatus { status: StatusCode },
+
+    #[error("invalid header: {0}")]
+    InvalidHeader(String),
 
     #[error("invalid json: {0}")]
     Json(#[from] serde_json::Error),
@@ -381,9 +386,16 @@ impl ChaosSession {
         self.events.lock().unwrap().clear();
     }
 
+    /// Starts building a request with custom headers, auth or body. See
+    /// [`ChaosRequestBuilder`]. The convenience methods below (`get`,
+    /// `post_json`, ...) are shorthands for this with no extra headers.
+    pub fn request_builder(&self, method: Method, url: &str) -> ChaosRequestBuilder<'_> {
+        ChaosRequestBuilder::new(self, method, url)
+    }
+
     /// Issues a request with no body, through the chaos rule set.
     pub async fn request(&self, method: Method, url: &str) -> Result<ChaosResponse, ChaosError> {
-        self.request_with_body(method, url, None).await
+        self.request_builder(method, url).send().await
     }
 
     /// Issues a request with a raw body, through the chaos rule set.
@@ -393,29 +405,24 @@ impl ChaosSession {
         url: &str,
         body: Option<Vec<u8>>,
     ) -> Result<ChaosResponse, ChaosError> {
-        self.request_with_body_and_content_type(method, url, body, None)
-            .await
+        self.execute(method, url, body, HeaderMap::new()).await
     }
 
-    /// Same as [`Self::request_with_body`], but sets `Content-Type` on the
-    /// real request when one is given. Kept private: `post_json`/`put_json`
-    /// use it to set `application/json` the way `reqwest::RequestBuilder::json`
-    /// would, so a passthrough or forwarded JSON request matches what a bare
-    /// `reqwest::Client` sends. `request_with_body`/`post`/`put` take raw
-    /// bytes of unknown kind, so they don't assume a content type.
-    async fn request_with_body_and_content_type(
+    /// Runs one request through the rule set. `headers` and `body` are
+    /// only sent when the request actually reaches the backend.
+    pub(crate) async fn execute(
         &self,
         method: Method,
         url: &str,
         body: Option<Vec<u8>>,
-        content_type: Option<&'static str>,
+        headers: HeaderMap,
     ) -> Result<ChaosResponse, ChaosError> {
         let rule = self.match_rule(&method, url);
 
         let Some(rule) = rule else {
             self.record(&method, url, None, Action::Passthrough, "");
             return Ok(ChaosResponse::Real(
-                self.send(&method, url, body, content_type).await?,
+                self.send(&method, url, body, headers).await?,
             ));
         };
 
@@ -496,7 +503,7 @@ impl ChaosSession {
 
                 self.record(&method, url, Some(&rule), Action::Forwarded, "");
                 Ok(ChaosResponse::Real(
-                    self.send(&method, url, body, content_type).await?,
+                    self.send(&method, url, body, headers).await?,
                 ))
             }
         }
@@ -507,12 +514,9 @@ impl ChaosSession {
         method: &Method,
         url: &str,
         body: Option<Vec<u8>>,
-        content_type: Option<&'static str>,
+        headers: HeaderMap,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        let mut req = self.inner.request(method.clone(), url);
-        if let Some(ct) = content_type {
-            req = req.header(CONTENT_TYPE, ct);
-        }
+        let mut req = self.inner.request(method.clone(), url).headers(headers);
         if let Some(b) = body {
             req = req.body(b);
         }
@@ -531,9 +535,19 @@ impl ChaosSession {
         self.request(Method::DELETE, url).await
     }
 
-    /// POST with a raw body.
+    /// POST with a raw body. No `Content-Type` is assumed.
     pub async fn post(&self, url: &str, body: Vec<u8>) -> Result<ChaosResponse, ChaosError> {
         self.request_with_body(Method::POST, url, Some(body)).await
+    }
+
+    /// PUT with a raw body. No `Content-Type` is assumed.
+    pub async fn put(&self, url: &str, body: Vec<u8>) -> Result<ChaosResponse, ChaosError> {
+        self.request_with_body(Method::PUT, url, Some(body)).await
+    }
+
+    /// PATCH with a raw body. No `Content-Type` is assumed.
+    pub async fn patch(&self, url: &str, body: Vec<u8>) -> Result<ChaosResponse, ChaosError> {
+        self.request_with_body(Method::PATCH, url, Some(body)).await
     }
 
     /// POST with a JSON-serialized body. Sets `Content-Type: application/json`
@@ -543,14 +557,10 @@ impl ChaosSession {
         url: &str,
         json: &T,
     ) -> Result<ChaosResponse, ChaosError> {
-        let body = serde_json::to_vec(json)?;
-        self.request_with_body_and_content_type(
-            Method::POST,
-            url,
-            Some(body),
-            Some("application/json"),
-        )
-        .await
+        self.request_builder(Method::POST, url)
+            .json(json)
+            .send()
+            .await
     }
 
     /// PUT with a JSON-serialized body. Sets `Content-Type: application/json`
@@ -560,13 +570,22 @@ impl ChaosSession {
         url: &str,
         json: &T,
     ) -> Result<ChaosResponse, ChaosError> {
-        let body = serde_json::to_vec(json)?;
-        self.request_with_body_and_content_type(
-            Method::PUT,
-            url,
-            Some(body),
-            Some("application/json"),
-        )
-        .await
+        self.request_builder(Method::PUT, url)
+            .json(json)
+            .send()
+            .await
+    }
+
+    /// PATCH with a JSON-serialized body. Sets `Content-Type: application/json`
+    /// on the real request, same as `reqwest::RequestBuilder::json`.
+    pub async fn patch_json<T: Serialize + ?Sized>(
+        &self,
+        url: &str,
+        json: &T,
+    ) -> Result<ChaosResponse, ChaosError> {
+        self.request_builder(Method::PATCH, url)
+            .json(json)
+            .send()
+            .await
     }
 }

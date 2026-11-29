@@ -14,8 +14,8 @@ It wraps `reqwest::Client` as a facade rather than a subclass (see
 
 ## Why this exists
 
-Most test suites prove a system works when everything goes right. This
-proves the opposite: that your system **degrades gracefully** when a
+Most test suites prove a system works when everything goes right. This  
+proves the opposite, that your system **degrades gracefully** when a
 dependency doesn't cooperate.
 
 - Validate resilience patterns: circuit breakers trip when they should,
@@ -36,23 +36,72 @@ dependency doesn't cooperate.
 | Client backs off instead of retry-storming a dead service         | `Fault::StatusOverride`                    |
 
 > [!IMPORTANT]
-> **What it is not.** It injects faults on the _client_ side, so it only
+> **What it's not.** It injects faults on the _client_ side, so it only
 > tests how _consumers_ of a service react to failure. It won't tell you
-> whether a migrated service is _correct_ (use response diffing / shadow
+> whether a migrated service is _correct_ (you may use response diffing / shadow
 > traffic), how it performs under load (you may use tools such as `goose`, k6, Locust), or how
 > it fails server-side (Toxiproxy, Chaos Mesh).
+
+## Real-world scenarios
+
+The table above maps a behavior to a fault. These are the situations
+where teams typically reach for it, each with the rule that reproduces
+it. All of them run fully mocked in `cargo test`.
+
+**1. A flaky upstream, not a dead one.** A third-party or external partner API that 
+fails on a request, which is exposes bad retry logic such as: missing backoff, retrying non-idempotent calls, or giving up too early. 
+Use `probability` with a fixed `seed` so the "random" failures are the same on every run:
+
+```rust
+let chaos = ChaosSession::new(client).seed(42);
+chaos.add_rule(
+    ChaosRule::new("partner-flaky", Fault::StatusOverride)
+        .url_pattern(r"/partner/.*")?
+        .status_code(503)
+        .probability(0.2)?,
+);
+```
+
+**2. Rate limiting from an external API.**
+External API starts returning `429 Too Many Requests`. Your client should
+back off and slow down, not retry in a tight loop and make it worse.
+Return `429` for every call and assert, through the
+[event log](#event-log), how many requests your client actually sent:
+
+```rust
+chaos.add_rule(
+    ChaosRule::new("rate-limited", Fault::StatusOverride)
+        .url_pattern(r"api\.example\.com")?
+        .status_code(429),
+);
+// ...exercise your client...
+assert!(chaos.fired(Some("rate-limited")).len() <= 3);
+```
+
+**3. A bad deploy upstream that returns broken JSON.**
+A team you depend on ships a release that returns truncated or
+malformed bodies with a `200`. Your service should log it, raised a
+typed error, and keep serving other requests, not panic on an
+`unwrap()` deep in a deserializer:
+
+```rust
+chaos.add_rule(
+    ChaosRule::new("profile-garbage", Fault::Malformed)
+        .url_pattern(r"/users/\d+/profile")?,
+);
+```
 
 ## How it works
 
 `Timeout`, `ConnectionDrop`, `Malformed` and `StatusOverride` never touch
 the network. `Latency` is the only fault that can optionally forward to
-a real endpoint, governed by the guard below. Requests that match no
+a real endpoint, authorized by the guard below. Requests that match no
 rule pass through to the wrapped client unchanged.
 
 ### Mocked vs. real traffic
 
 **Default to mocked.** Reach for real traffic only when you need to
-observe true end-to-end behavior (e.g. "does the whole pipeline handle
+observe true end-to-end behavior (for example, "does the whole pipeline handle
 3s of latency?"), and even then point at **staging**, never production or
 a third party's live API.
 
@@ -68,8 +117,9 @@ layers all agree**:
 | `false`          | `true`               | `POST`/`PUT`/`PATCH`/`DELETE` | Mocked **+ WARN log**                        |
 | `false`          | `true`               | `GET`/`HEAD`/`OPTIONS`        | **Real**                                     |
 
-To deliberately allow a state-changing method against a real endpoint,
-widen it explicitly:
+By default, only read-only methods (`GET`, `HEAD`, `OPTIONS`) can reach a
+real server. If you really need a method that changes data (like `POST`)
+to reach it too, add that method to the allowed list yourself:
 `ChaosSession::new(client).allow_real(true).real_methods(["GET", "POST"])`.
 
 ## Quick start
@@ -130,7 +180,7 @@ async fn circuit_breaker_trips() {
 ## Event log
 
 Every request is recorded, so tests can assert that the fault _actually
-fired_ rather than inferring it from a failure:
+fired_ rather than interpreting it from a failure:
 
 ```rust
 chaos.events()                              // Vec<ChaosEvent>, one per request
@@ -142,8 +192,7 @@ chaos.clear_events()
 
 Each `ChaosEvent` has `ts, method, url, rule, fault, action, note`.
 `action` is one of `Passthrough`, `Raised`, `Mocked`, `Forwarded`,
-`MockFallback` (a real request was blocked by the guard; `note` says
-why). Events are also emitted via the `log` crate (`INFO` for fired
+`MockFallback` (a real request was blocked by the guard). Events are also emitted via the `log` crate (`INFO` for fired
 rules, `DEBUG` for passthrough, `WARN` for a blocked real-traffic
 attempt). Wire up `env_logger` or your logger of choice to see them.
 
@@ -158,7 +207,7 @@ by construction.
 
 ### `ChaosRule`
 
-Built with chaining setters; the two fallible ones return `Result`:
+Built with chaining setters, the two of error-prone ones will return `Result`:
 
 | Method                                  | Default | Meaning                                             |
 | --------------------------------------- | ------- | --------------------------------------------------- |
@@ -170,7 +219,7 @@ Built with chaining setters; the two fallible ones return `Result`:
 | `.status_code(u16) -> Self`             | 500     | Status returned for `Fault::StatusOverride`         |
 | `.is_mock(bool) -> Self`                | `true`  | `Latency` only: may it forward to the real backend? |
 
-Rules are evaluated in order; **the first matching rule wins**, and the
+Rules are evaluated in order: **the first matching rule wins**, and the
 probability roll is part of matching (a rule that loses its roll falls
 through to the next rule).
 
@@ -215,47 +264,46 @@ Other known limits:
 
 ## Testing
 
-Tested with Rust 1.88, `reqwest` 0.11.24, `tokio` 1.35. `cargo test` (or
-`make test`) runs the full suite: 17 integration tests plus a doc test,
-all hermetic and offline. They run against a local
-`hyper` server that records every request reaching it, covering
-passthrough, every fault type, the real-traffic guard (including the
-method-widening case), seeding, and the event log. `make lint` and
-`make fmt-check` run clippy and rustfmt the same way CI would.
+Tested with Rust 1.88, `reqwest` 0.11.24, `tokio` 1.35.
 
-### Live smoke check against jsonplaceholder
+### When to use what
 
-`examples/demo.rs` (`cargo run --example demo` or `make example`) runs
-the same fault patterns as [quick start](#quick-start), then makes a real
-HTTPS call to the public [jsonplaceholder.typicode.com](https://jsonplaceholder.typicode.com)
-API with `allow_real(true)`, to show the three-layer guard actually
-forwarding a request end to end. It needs the `default-tls` feature on
-`reqwest` (already enabled for dev builds) and a network connection.
+| Check                                        | Command                                                  | When to use it                                                                                                                   |
+| -------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Hermetic suite                               | `cargo test` / `make test`                               | Always: on every change and as the required CI gate. Offline and deterministic.                                                  |
+| Lint & format                                | `make lint` / `make fmt-check`                           | Before every commit or PR: mirrors what CI runs.                                                                                 |
+| Live auth check (`#[ignore]`d)               | `cargo test --test live_auth_login_test -- --ignored`    | Occasionally, against **staging**: after touching the passthrough/forwarding path, or before a release. Never as a required CI step. |
 
-> [!WARNING]
-> jsonplaceholder is a free third-party service with no uptime or
-> rate-limit guarantee. The example is a smoke check, not a correctness
-> test: if it fails, check your network before assuming a library bug,
-> and don't wire it into CI as a required step. `cargo test` is what
-> should stay deterministic.
+### Hermetic suite
+
+`cargo test` runs 17 integration tests plus a doc test, all hermetic and
+offline. They run against a local `hyper` server that records every
+request reaching it, covering passthrough, every fault type, the
+real-traffic guard (including the method-widening case), seeding, and
+the event log. This is what should stay deterministic and what CI
+depends on.
 
 ### Live smoke check against actual authentication service
 
-`tests/live_auth_login_test.rs` is another `#[ignore]` live check (same
-invocation pattern as above, pointed at your own login endpoint via env
-vars, see the file's doc comment) with two scenarios:
+`tests/live_auth_login_test.rs` is an `#[ignore]`d live check, pointed at
+your own login endpoint via env vars (see the file's doc comment), with
+two scenarios:
 
 - a `Fault::Timeout` rule that must raise without touching the network
 - and a plain passthrough call that must genuinely reach the real endpoint.
 
-Writing that passthrough case is what surfaced a real bug: it kept
-getting `401`/`500` from the real server, even though every hermetic test
-against the local `hyper` server in `tests/support/mod.rs` passed.
-The local test server doesn't care about headers, so nothing in the hermetic
-suite could catch it; only a real server enforcing
-`Content-Type: application/json` exposed the gap between "forwards to the
-real endpoint" and "forwards _exactly_ what a bare `reqwest::Client`
-would send."
+The passthrough test found a real bug. The real server kept answering
+with `401` or `500` errors, even though every offline test passed.
+
+The cause: JSON requests were sent without a
+`Content-Type: application/json` header. The local test server in
+`tests/support/mod.rs` ignores headers, so the offline tests never
+noticed. The real server requires that header, so it rejected the
+requests.
+
+In other words, the request _did_ reach the real server, but it wasn't
+_exactly_ the same request a plain `reqwest::Client` would have sent.
+Only testing against a real server revealed that difference.
 
 **The broader lesson**
 

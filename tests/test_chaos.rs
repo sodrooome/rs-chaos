@@ -345,3 +345,334 @@ async fn method_matching_is_case_insensitive_on_input_but_exact_on_rule() {
         .unwrap(); // POST doesn't match a GET-scoped rule
     assert_eq!(server.hits(), vec![("POST".to_string(), "/x".to_string())]);
 }
+
+// ---- v0.3.0: custom headers via request_builder ------------------------ //
+
+fn header<'a>(r: &'a support::Recorded, name: &str) -> Vec<&'a str> {
+    r.headers
+        .get_all(name)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect()
+}
+
+// Regression: before v0.3.0 ChaosSession had no way to send caller-supplied
+// headers at all (send() only ever set Content-Type), so code under test
+// couldn't send Authorization / API keys / tracing headers.
+#[tokio::test]
+async fn builder_headers_reach_backend_on_passthrough() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    let resp = chaos
+        .request_builder(Method::GET, &server.url("/me"))
+        .header("x-api-key", "secret-key")
+        .header("x-request-id", "abc-123")
+        .send()
+        .await
+        .unwrap();
+    assert!(!resp.is_chaos_injected());
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(header(&reqs[0], "x-api-key"), vec!["secret-key"]);
+    assert_eq!(header(&reqs[0], "x-request-id"), vec!["abc-123"]);
+    assert_eq!(chaos.events()[0].action, Action::Passthrough);
+}
+
+#[tokio::test]
+async fn builder_repeated_header_appends_like_reqwest() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .request_builder(Method::GET, &server.url("/x"))
+        .header("accept", "application/json")
+        .header("accept", "text/plain")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        header(&server.requests()[0], "accept"),
+        vec!["application/json", "text/plain"]
+    );
+}
+
+#[tokio::test]
+async fn builder_headers_map_is_merged() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    let mut map = reqwest::header::HeaderMap::new();
+    map.insert("x-tenant", "acme".parse().unwrap());
+    map.insert("x-trace", "t-1".parse().unwrap());
+
+    chaos
+        .request_builder(Method::GET, &server.url("/x"))
+        .header("x-one", "1")
+        .headers(map)
+        .send()
+        .await
+        .unwrap();
+
+    let r = &server.requests()[0];
+    assert_eq!(header(r, "x-one"), vec!["1"]);
+    assert_eq!(header(r, "x-tenant"), vec!["acme"]);
+    assert_eq!(header(r, "x-trace"), vec!["t-1"]);
+}
+
+#[tokio::test]
+async fn bearer_auth_sets_authorization_header() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .request_builder(Method::GET, &server.url("/me"))
+        .bearer_auth("tok-123")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        header(&server.requests()[0], "authorization"),
+        vec!["Bearer tok-123"]
+    );
+}
+
+#[tokio::test]
+async fn builder_headers_sent_when_latency_rule_forwards() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client()).allow_real(true);
+    chaos.add_rule(
+        ChaosRule::new("slow-me", Fault::Latency)
+            .latency(Duration::from_millis(5))
+            .is_mock(false),
+    );
+
+    let resp = chaos
+        .request_builder(Method::GET, &server.url("/me"))
+        .bearer_auth("tok-123")
+        .send()
+        .await
+        .unwrap();
+    assert!(!resp.is_chaos_injected());
+
+    assert_eq!(chaos.events()[0].action, Action::Forwarded);
+    assert_eq!(
+        header(&server.requests()[0], "authorization"),
+        vec!["Bearer tok-123"]
+    );
+}
+
+#[tokio::test]
+async fn builder_with_headers_still_faults_without_touching_backend() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+    chaos.add_rule(ChaosRule::new("down", Fault::StatusOverride).status_code(503));
+
+    let resp = chaos
+        .request_builder(Method::GET, &server.url("/me"))
+        .bearer_auth("tok-123")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 503);
+    assert!(resp.is_chaos_injected());
+    assert!(server.hits().is_empty());
+}
+
+#[tokio::test]
+async fn invalid_header_name_errors_without_touching_backend() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    let err = chaos
+        .request_builder(Method::GET, &server.url("/x"))
+        .header("bad header", "v")
+        .send()
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, rs_chaos::ChaosError::InvalidHeader(_)));
+    assert!(server.hits().is_empty());
+    assert!(chaos.events().is_empty(), "nothing should be recorded");
+}
+
+#[tokio::test]
+async fn invalid_header_value_errors_without_touching_backend() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    let err = chaos
+        .request_builder(Method::GET, &server.url("/x"))
+        .bearer_auth("tok\nen")
+        .send()
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, rs_chaos::ChaosError::InvalidHeader(_)));
+    assert!(server.hits().is_empty());
+}
+
+#[tokio::test]
+async fn builder_json_sets_body_and_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .request_builder(Method::POST, &server.url("/x"))
+        .bearer_auth("tok")
+        .json(&serde_json::json!({"a": 1}))
+        .send()
+        .await
+        .unwrap();
+
+    let r = &server.requests()[0];
+    assert_eq!(header(r, "content-type"), vec!["application/json"]);
+    assert_eq!(header(r, "authorization"), vec!["Bearer tok"]);
+    assert_eq!(r.body, br#"{"a":1}"#);
+}
+
+// Mirrors reqwest::RequestBuilder::json: an explicit Content-Type wins.
+#[tokio::test]
+async fn builder_json_keeps_explicit_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .request_builder(Method::PATCH, &server.url("/x"))
+        .header("content-type", "application/merge-patch+json")
+        .json(&serde_json::json!({"a": null}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.content_types(),
+        vec![Some("application/merge-patch+json".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn builder_raw_body_sets_no_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .request_builder(Method::POST, &server.url("/x"))
+        .body(b"raw".to_vec())
+        .send()
+        .await
+        .unwrap();
+
+    let r = &server.requests()[0];
+    assert_eq!(server.content_types(), vec![None]);
+    assert_eq!(r.body, b"raw");
+}
+
+// ---- v0.3.0: put / patch / patch_json helpers --------------------------- //
+
+#[tokio::test]
+async fn raw_put_and_patch_send_body_without_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .put(&server.url("/items/1"), b"put-body".to_vec())
+        .await
+        .unwrap();
+    chaos
+        .patch(&server.url("/items/1"), b"patch-body".to_vec())
+        .await
+        .unwrap();
+
+    let reqs = server.requests();
+    assert_eq!(
+        server.hits(),
+        vec![
+            ("PUT".to_string(), "/items/1".to_string()),
+            ("PATCH".to_string(), "/items/1".to_string()),
+        ]
+    );
+    assert_eq!(server.content_types(), vec![None, None]);
+    assert_eq!(reqs[0].body, b"put-body");
+    assert_eq!(reqs[1].body, b"patch-body");
+}
+
+#[tokio::test]
+async fn patch_json_sets_json_content_type_and_body() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({"name": "x"}))
+        .await
+        .unwrap();
+
+    let r = &server.requests()[0];
+    assert_eq!(r.method, "PATCH");
+    assert_eq!(
+        server.content_types(),
+        vec![Some("application/json".to_string())]
+    );
+    assert_eq!(r.body, br#"{"name":"x"}"#);
+}
+
+#[tokio::test]
+async fn patch_rule_matches_patch_only() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+    chaos.add_rule(ChaosRule::new("no-patch", Fault::ConnectionDrop).method("patch"));
+
+    assert!(chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .is_err());
+    chaos
+        .put_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.hits(),
+        vec![("PUT".to_string(), "/items/1".to_string())]
+    );
+    assert_eq!(chaos.fired(Some("no-patch")).len(), 1);
+}
+
+#[tokio::test]
+async fn patch_blocked_by_guard_unless_widened() {
+    let server = TestServer::start().await;
+    let rule = || {
+        ChaosRule::new("slow", Fault::Latency)
+            .latency(Duration::from_millis(5))
+            .is_mock(false)
+    };
+
+    let chaos = ChaosSession::new(client()).allow_real(true);
+    chaos.add_rule(rule());
+    let resp = chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(resp.is_chaos_injected());
+    assert_eq!(chaos.events()[0].action, Action::MockFallback);
+    assert!(server.hits().is_empty());
+
+    let chaos = ChaosSession::new(client())
+        .allow_real(true)
+        .real_methods(["GET", "PATCH"]);
+    chaos.add_rule(rule());
+    let resp = chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(!resp.is_chaos_injected());
+    assert_eq!(chaos.events()[0].action, Action::Forwarded);
+    assert_eq!(
+        server.hits(),
+        vec![("PATCH".to_string(), "/items/1".to_string())]
+    );
+}
