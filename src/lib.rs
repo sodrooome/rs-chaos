@@ -540,6 +540,16 @@ impl ChaosSession {
         self.request_with_body(Method::POST, url, Some(body)).await
     }
 
+    /// PUT with a raw body. No `Content-Type` is assumed.
+    pub async fn put(&self, url: &str, body: Vec<u8>) -> Result<ChaosResponse, ChaosError> {
+        self.request_with_body(Method::PUT, url, Some(body)).await
+    }
+
+    /// PATCH with a raw body. No `Content-Type` is assumed.
+    pub async fn patch(&self, url: &str, body: Vec<u8>) -> Result<ChaosResponse, ChaosError> {
+        self.request_with_body(Method::PATCH, url, Some(body)).await
+    }
+
     /// POST with a JSON-serialized body. Sets `Content-Type: application/json`
     /// on the real request, same as `reqwest::RequestBuilder::json`.
     pub async fn post_json<T: Serialize + ?Sized>(
@@ -561,6 +571,19 @@ impl ChaosSession {
         json: &T,
     ) -> Result<ChaosResponse, ChaosError> {
         self.request_builder(Method::PUT, url)
+            .json(json)
+            .send()
+            .await
+    }
+
+    /// PATCH with a JSON-serialized body. Sets `Content-Type: application/json`
+    /// on the real request, same as `reqwest::RequestBuilder::json`.
+    pub async fn patch_json<T: Serialize + ?Sized>(
+        &self,
+        url: &str,
+        json: &T,
+    ) -> Result<ChaosResponse, ChaosError> {
+        self.request_builder(Method::PATCH, url)
             .json(json)
             .send()
             .await

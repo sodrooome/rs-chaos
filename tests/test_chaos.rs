@@ -571,3 +571,108 @@ async fn builder_raw_body_sets_no_content_type() {
     assert_eq!(server.content_types(), vec![None]);
     assert_eq!(r.body, b"raw");
 }
+
+// ---- v0.3.0: put / patch / patch_json helpers --------------------------- //
+
+#[tokio::test]
+async fn raw_put_and_patch_send_body_without_content_type() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .put(&server.url("/items/1"), b"put-body".to_vec())
+        .await
+        .unwrap();
+    chaos
+        .patch(&server.url("/items/1"), b"patch-body".to_vec())
+        .await
+        .unwrap();
+
+    let reqs = server.requests();
+    assert_eq!(
+        server.hits(),
+        vec![
+            ("PUT".to_string(), "/items/1".to_string()),
+            ("PATCH".to_string(), "/items/1".to_string()),
+        ]
+    );
+    assert_eq!(server.content_types(), vec![None, None]);
+    assert_eq!(reqs[0].body, b"put-body");
+    assert_eq!(reqs[1].body, b"patch-body");
+}
+
+#[tokio::test]
+async fn patch_json_sets_json_content_type_and_body() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+
+    chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({"name": "x"}))
+        .await
+        .unwrap();
+
+    let r = &server.requests()[0];
+    assert_eq!(r.method, "PATCH");
+    assert_eq!(
+        server.content_types(),
+        vec![Some("application/json".to_string())]
+    );
+    assert_eq!(r.body, br#"{"name":"x"}"#);
+}
+
+#[tokio::test]
+async fn patch_rule_matches_patch_only() {
+    let server = TestServer::start().await;
+    let chaos = ChaosSession::new(client());
+    chaos.add_rule(ChaosRule::new("no-patch", Fault::ConnectionDrop).method("patch"));
+
+    assert!(chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .is_err());
+    chaos
+        .put_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.hits(),
+        vec![("PUT".to_string(), "/items/1".to_string())]
+    );
+    assert_eq!(chaos.fired(Some("no-patch")).len(), 1);
+}
+
+#[tokio::test]
+async fn patch_blocked_by_guard_unless_widened() {
+    let server = TestServer::start().await;
+    let rule = || {
+        ChaosRule::new("slow", Fault::Latency)
+            .latency(Duration::from_millis(5))
+            .is_mock(false)
+    };
+
+    let chaos = ChaosSession::new(client()).allow_real(true);
+    chaos.add_rule(rule());
+    let resp = chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(resp.is_chaos_injected());
+    assert_eq!(chaos.events()[0].action, Action::MockFallback);
+    assert!(server.hits().is_empty());
+
+    let chaos = ChaosSession::new(client())
+        .allow_real(true)
+        .real_methods(["GET", "PATCH"]);
+    chaos.add_rule(rule());
+    let resp = chaos
+        .patch_json(&server.url("/items/1"), &serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(!resp.is_chaos_injected());
+    assert_eq!(chaos.events()[0].action, Action::Forwarded);
+    assert_eq!(
+        server.hits(),
+        vec![("PATCH".to_string(), "/items/1".to_string())]
+    );
+}
